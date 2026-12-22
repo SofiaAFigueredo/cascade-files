@@ -7,13 +7,14 @@ import { I18nProvider, createI18n, resolveLanguage } from "./i18n";
 import { formatBytes } from "./utils/format";
 import { visibleSelection } from "./utils/visibleSelection";
 import { CleanerView } from "./components/CleanerView";
-import { IssuesDialog } from "./components/IssuesDialog";
+import { Dialogs } from "./components/Dialogs";
 import { clearThumbCache } from "./components/FileIcon";
+import { IssuesDialog } from "./components/IssuesDialog";
 import { useCleaner } from "./hooks/useCleaner";
 import { useTrash } from "./hooks/useTrash";
 import { GalleryView } from "./components/GalleryView";
 import { MillerColumns } from "./components/MillerColumns";
-import { ContextMenu, Dialogs } from "./components/Overlays";
+import { ContextMenu } from "./components/Overlays";
 import { FolderIconsContext } from "./components/FolderGlyph";
 import { FolderIconDialog } from "./components/FolderIconDialog";
 
@@ -620,7 +621,6 @@ export default function App() {
         ...prev,
         tags: [...prev.tags, { id, name, color }],
       }));
-      setDialog(null);
       notify(t("tagCreated", { name }));
     },
     [persistTags, notify, t],
@@ -930,41 +930,37 @@ export default function App() {
     if (entries.length && inTrash) await trash.restore(entries);
   };
 
-  const createItem = async (kind: "folder" | "file", parent: string, name: string) => {
-    const preCol = activeTabRef.current.columns.find((c) => c.path === parent);
-    const preSel = preCol?.selected ?? null;
-    const preSelKey = (preCol?.selectedPaths ?? []).join("\0");
-    try {
-      const created =
-        kind === "folder"
-          ? await api.createDirectory(parent, name)
-          : await api.createFile(parent, name);
-      setDialog(null);
-      await reloadColumns();
-      const ci = activeTabRef.current.columns.findIndex((c) => c.path === parent);
-      if (ci >= 0) {
-        const curCol = activeTabRef.current.columns[ci];
-        if (curCol && curCol.selected === preSel && curCol.selectedPaths.join("\0") === preSelKey) {
-          if (viewMode === "columns") void selectEntry(ci, created);
-          else selectFlatEntry(created);
-        }
-      }
-    } catch (e) {
-      notify(String(e));
-    }
+  /** Recarrega e seleciona a pasta criada, se a pessoa não mexeu na seleção. */
+  const revealCreated = async (created: FileEntry, parent: string, before?: ColumnData) => {
+    await reloadColumns();
+    const { columns: cols } = activeTabRef.current;
+    const ci = cols.findIndex((c) => c.path === parent);
+    if (ci < 0) return;
+    const sameSelection =
+      cols[ci].selected === (before?.selected ?? null) &&
+      cols[ci].selectedPaths.join("\0") === (before?.selectedPaths ?? []).join("\0");
+    if (!sameSelection) return;
+    if (viewMode === "columns") void selectEntry(ci, created);
+    else selectFlatEntry(created);
   };
-  const createFolder = (parent: string, name: string) => void createItem("folder", parent, name);
-  const createFile = (parent: string, name: string) => void createItem("file", parent, name);
 
+  // Estes três terminam assim que o pedido é atendido, para a janela fechar logo;
+  // se falharem, o motivo aparece nela.
+  const createFolder = async (parent: string, name: string) => {
+    const before = activeTabRef.current.columns.find((c) => c.path === parent);
+    const created = await api.createDirectory(parent, name);
+    void revealCreated(created, parent, before);
+  };
+
+  const createFile = async (parent: string, name: string) => {
+    const before = activeTabRef.current.columns.find((c) => c.path === parent);
+    const created = await api.createFile(parent, name);
+    void revealCreated(created, parent, before);
+  };
   const renameEntry = async (entry: FileEntry, name: string) => {
-    try {
-      const renamed = await api.renameEntry(entry.path, name);
-      syncMetadataOnMove(entry.path, renamed.path);
-      setDialog(null);
-      await reloadColumns();
-    } catch (e) {
-      notify(String(e));
-    }
+    const renamed = await api.renameEntry(entry.path, name);
+    syncMetadataOnMove(entry.path, renamed.path);
+    void reloadColumns();
   };
 
   const ejectDrive = async (mp: string) => {
@@ -1962,7 +1958,10 @@ export default function App() {
           onSelectTag={(tagId) => void navigateTo(`cascade://tag/${tagId}`)}
           onDropToTag={handleDropToTag}
           onNewTag={() => setDialog({ type: "newTag" })}
-          onDeleteTag={deleteCustomTag}
+          onDeleteTag={(id) => {
+            const tag = tagsStore.tags.find((item) => item.id === id);
+            if (tag) setDialog({ type: "confirmDeleteTag", id, name: tagLabel(tag) });
+          }}
         />
         <main className="main">
           {searchScope === "computer" && search.trim().length >= 2 && (
@@ -2192,6 +2191,8 @@ export default function App() {
         onEmptyTrash={() => void trash.empty()}
         onDeletePermanently={(entries) => void trash.deletePermanently(entries)}
         onConvertFilee={convertWithFilee}
+        onDeleteTag={deleteCustomTag}
+        tagNames={tagsStore.tags.map(tagLabel)}
         onCreateTag={createCustomTag}
       />
       {trash.failure && (
