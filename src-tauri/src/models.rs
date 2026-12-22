@@ -224,6 +224,55 @@ pub struct CleanerCategory {
     pub default_selected: bool,
 }
 
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueKind {
+    /// A senha não foi aceita: a limpeza parou antes de começar.
+    Auth,
+    /// Não foi possível rodar nada como administrador: a limpeza parou.
+    Elevation,
+    Permission,
+    Missing,
+    Busy,
+    ReadOnly,
+    Symlink,
+    NoSelection,
+    UnknownCategory,
+    /// Tamanho incompleto: só o administrador lê a pasta.
+    NeedsRoot,
+    OtherDevice,
+    /// A Lixeira, ou uma pasta dela, é um link: nada foi apagado.
+    LinkedTrash,
+    /// Dois itens da Lixeira aparecem com o mesmo nome na interface.
+    AmbiguousName,
+    /// Mensagem de um comando que terminou bem.
+    Notice,
+    Other,
+}
+
+impl IssueKind {
+    /// O item ficou no lugar de propósito, para não atingir outra pasta: é aviso, e
+    /// não falha.
+    pub fn is_protective(self) -> bool {
+        matches!(self, Self::Symlink | Self::OtherDevice | Self::LinkedTrash)
+    }
+}
+
+/// O que impediu, ou só acompanhou, uma leitura ou exclusão. Usado pela Limpeza e
+/// pela Lixeira.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsIssue {
+    pub kind: IssueKind,
+    /// Caminho, comando ou categoria que falhou.
+    pub path: String,
+    /// Mensagem do sistema; vazia quando `kind` já explica tudo.
+    pub detail: String,
+    /// Ver `IssueKind::is_protective`.
+    pub protective: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanerResult {

@@ -8,9 +8,11 @@ mod models;
 mod palette;
 mod paths;
 mod psd_preview;
+mod safe_fs;
 mod system;
 #[cfg(test)]
 mod test_dir;
+mod user_error;
 
 #[cfg(target_os = "linux")]
 use gtk::prelude::GtkWindowExt;
