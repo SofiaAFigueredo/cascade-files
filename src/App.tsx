@@ -56,6 +56,7 @@ import type {
   ViewMode,
 } from "./types/files";
 import { parentOf, sortEntries } from "./utils/format";
+import { describeUserError } from "./utils/userError";
 import { isVirtual } from "./utils/isVirtual";
 import { buildMenuActions } from "./utils/menuActions";
 import { ZOOM_DEFAULT, clampZoom, readStoredZoom } from "./utils/zoom";
@@ -247,10 +248,21 @@ export default function App() {
     [],
   );
 
+  const toastTimer = useRef<number | undefined>(undefined);
   const notify = useCallback((msg: string) => {
+    // O relógio do aviso anterior apagaria este antes da hora.
+    window.clearTimeout(toastTimer.current);
     setToast(msg);
-    window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3500);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3500);
   }, []);
+
+  // Por ref: trocar o idioma não pode recriar quem depende disto, como a navegação.
+  const tRef = useRef(t);
+  tRef.current = t;
+  const notifyError = useCallback(
+    (error: unknown) => notify(describeUserError(error, tRef.current)),
+    [notify],
+  );
 
   // ---------- derived ----------
   const activeCol = columns[activeIndex];
@@ -259,7 +271,6 @@ export default function App() {
     () => new Set(clipboard.mode === "cut" ? clipboard.paths : []),
     [clipboard],
   );
-
   const visibleOf = useCallback(
     (col: ColumnData, idx: number) => {
       const q = search.trim().toLowerCase();
@@ -352,7 +363,7 @@ export default function App() {
         });
         setQuickLook(false);
       } catch (e) {
-        notify(String(e));
+        notifyError(e);
       }
     },
     [notify, updateTab],
@@ -412,7 +423,7 @@ export default function App() {
               .concat({ path: entry.path, entries, selected: null, selectedPaths: [] }),
           }));
         } catch (e) {
-          notify(String(e));
+          notifyError(e);
         }
       }
     },
@@ -514,7 +525,7 @@ export default function App() {
           }));
           return;
         } catch (e) {
-          notify(String(e));
+          notifyError(e);
         }
       }
       void navigateTo(targetPath);
@@ -572,7 +583,7 @@ export default function App() {
   const persistTags = useCallback((updater: (prev: TagsStore) => TagsStore) => {
     setTagsStore((prev) => {
       const next = updater(prev);
-      api.saveTagsStore(next).catch((e) => notify(String(e)));
+      api.saveTagsStore(next).catch((e) => notifyError(e));
       return next;
     });
   }, [notify]);
@@ -640,7 +651,7 @@ export default function App() {
           if (color) next[p] = color;
           else delete next[p];
         }
-        api.saveFolderColors(next).catch((e) => notify(String(e)));
+        api.saveFolderColors(next).catch((e) => notifyError(e));
         return next;
       });
     },
@@ -849,13 +860,13 @@ export default function App() {
   // ---------- actions ----------
   const openEntry = (e: FileEntry) => {
     if (e.isDir) void navigateTo(e.path);
-    else api.openPath(e.path).catch((err) => notify(String(err)));
+    else api.openPath(e.path).catch((err) => notifyError(err));
   };
 
   const togglePin = async (path: string) => {
     const next = pinned.includes(path) ? pinned.filter((p) => p !== path) : [...pinned, path];
     setPinned(next);
-    await api.savePinnedPaths(next).catch((e) => notify(String(e)));
+    await api.savePinnedPaths(next).catch((e) => notifyError(e));
   };
 
   const copyEntriesToClipboard = (mode: "copy" | "cut", entries: FileEntry[] = selectedEntries) => {
@@ -863,7 +874,7 @@ export default function App() {
     if (mode === "cut" && inTrash) return;
     const paths = entries.map((e) => e.path);
     setClipboard({ mode, paths });
-    api.setSystemClipboard(paths, mode === "cut").catch((e) => notify(String(e)));
+    api.setSystemClipboard(paths, mode === "cut").catch((e) => notifyError(e));
     notify(t(mode === "cut" ? "cutCount" : "copiedCount", { count: entries.length }));
   };
 
@@ -954,12 +965,12 @@ export default function App() {
       await api.ejectDrive(mp);
       setDrives(await api.listDrives());
     } catch (e) {
-      notify(String(e));
+      notifyError(e);
     }
   };
 
   const openTerminal = (path: string) => {
-    api.openInTerminal(path).catch((e) => notify(String(e)));
+    api.openInTerminal(path).catch((e) => notifyError(e));
   };
 
   // ---------- drag & drop ----------
@@ -1026,10 +1037,11 @@ export default function App() {
         await api.moveEntries(paths, destPath);
         notify(t("itemsMovedToast", { count: paths.length }));
       }
+    } catch (e) {
+      notifyError(e);
+    } finally {
       await reloadColumns();
       api.getDiskSpace(destPath).then(setSpace).catch(() => {});
-    } catch (e) {
-      notify(String(e));
     }
   };
 
@@ -1046,7 +1058,7 @@ export default function App() {
     if (!folders.length) return;
     const next = [...pinned, ...folders];
     setPinned(next);
-    await api.savePinnedPaths(next).catch((e) => notify(String(e)));
+    await api.savePinnedPaths(next).catch((e) => notifyError(e));
     notify(t("pinnedToSidebarToast"));
   };
 
@@ -1061,7 +1073,7 @@ export default function App() {
           await navigator.clipboard.writeText(targetPath);
           notify(t("pathCopiedToast"));
         } catch (e) {
-          notify(String(e));
+          notifyError(e);
         }
       }
     },
@@ -1073,7 +1085,7 @@ export default function App() {
     api
       .analyzeDriveStorage(mountPoint)
       .then((rep) => setStorageReports((prev) => ({ ...prev, [mountPoint]: rep })))
-      .catch((e) => notify(String(e)))
+      .catch((e) => notifyError(e))
       .finally(() => setStorageLoading((prev) => ({ ...prev, [mountPoint]: false })));
   }, [notify]);
 
@@ -1134,7 +1146,7 @@ export default function App() {
       const updated = await api.getFilePreview(preview.entry.path);
       setPreview(updated);
     } catch (e) {
-      notify(String(e));
+      notifyError(e);
     } finally {
       setRotating(false);
     }
@@ -1505,7 +1517,7 @@ export default function App() {
           }));
         }
       } catch (e) {
-        notify(String(e));
+        notifyError(e);
       }
     })();
   }, [navigateTo, notify, updateActiveTab]);
