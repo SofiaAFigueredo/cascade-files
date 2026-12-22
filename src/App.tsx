@@ -6,6 +6,8 @@ import { api } from "./api/tauri";
 import { I18nProvider, createI18n, resolveLanguage } from "./i18n";
 import { formatBytes } from "./utils/format";
 import { CleanerView } from "./components/CleanerView";
+import { IssuesDialog } from "./components/IssuesDialog";
+import { useTrash } from "./hooks/useTrash";
 import { visibleSelection } from "./utils/visibleSelection";
 import { GalleryView } from "./components/GalleryView";
 import { MillerColumns } from "./components/MillerColumns";
@@ -915,55 +917,14 @@ export default function App() {
     }
   };
 
+  const trash = useTrash({ notify, t, reload: reloadColumns });
+
   const trashEntries = async (entries: FileEntry[] = selectedEntries) => {
-    if (!entries.length || inTrash) return;
-    try {
-      await api.moveToTrash(entries.map((e) => e.path));
-      notify(
-        entries.length === 1
-          ? t("movedOneToTrash", { name: entries[0].name })
-          : t("movedManyToTrash", { count: entries.length }),
-      );
-      await reloadColumns();
-    } catch (err) {
-      notify(String(err));
-    }
+    if (entries.length && !inTrash) await trash.moveToTrash(entries);
   };
 
   const restoreEntries = async (entries: FileEntry[] = selectedEntries) => {
-    if (!entries.length || !inTrash) return;
-    try {
-      await api.restoreFromTrash(entries.map((e) => e.path));
-      notify(
-        entries.length === 1
-          ? t("restoredOne", { name: entries[0].name })
-          : t("restoredMany", { count: entries.length }),
-      );
-      await reloadColumns();
-    } catch (err) {
-      notify(String(err));
-    }
-  };
-
-  const deletePermanently = async (entries: FileEntry[]) => {
-    if (!entries.length) return;
-    try {
-      await api.deletePermanently(entries.map((e) => e.path));
-      notify(t("deletedPermanentlyToast"));
-      await reloadColumns();
-    } catch (err) {
-      notify(String(err));
-    }
-  };
-
-  const emptyTrashNow = async () => {
-    try {
-      await api.emptyTrash();
-      notify(t("trashEmptiedToast"));
-      await reloadColumns();
-    } catch (err) {
-      notify(String(err));
-    }
+    if (entries.length && inTrash) await trash.restore(entries);
   };
 
   const createItem = async (kind: "folder" | "file", parent: string, name: string) => {
@@ -2185,16 +2146,16 @@ export default function App() {
               <span>{t("itemsInTrash")}</span>
               <div className="trash-actions">
                 {selectedEntries.length > 0 && (
-                  <button className="btn sm" onClick={() => void restoreEntries()}>
+                  <button className="btn sm" disabled={trash.busy} onClick={() => void restoreEntries()}>
                     <RotateCcw size={13} /> {t("restoreAction")}
                   </button>
                 )}
                 <button
                   className="btn sm danger"
-                  disabled={!activeCol?.entries.length}
+                  disabled={trash.emptying || !activeCol?.entries.length}
                   onClick={() => setDialog({ type: "confirmEmptyTrash" })}
                 >
-                  <Trash2 size={13} /> {t("emptyTrashAction")}
+                  <Trash2 size={13} /> {t(trash.emptying ? "emptyingTrash" : "emptyTrashAction")}
                 </button>
               </div>
             </div>
@@ -2381,11 +2342,19 @@ export default function App() {
         onCreateFolder={createFolder}
         onCreateFile={createFile}
         onRename={renameEntry}
-        onEmptyTrash={() => void emptyTrashNow()}
-        onDeletePermanently={(entries) => void deletePermanently(entries)}
+        onEmptyTrash={() => void trash.empty()}
+        onDeletePermanently={(entries) => void trash.deletePermanently(entries)}
         onConvertFilee={convertWithFilee}
         onCreateTag={createCustomTag}
       />
+      {trash.failure && (
+        <IssuesDialog
+          title={t(trash.failure.title)}
+          messages={trash.failure.issues}
+          variant="error"
+          onClose={trash.dismissFailure}
+        />
+      )}
       {Object.values(transfers).some(
         (t) => t.bytesTotal >= 2 * 1024 * 1024 || Date.now() - t.startedAt > 250,
       ) && (

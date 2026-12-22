@@ -155,6 +155,7 @@ export type DialogState =
   | { type: "fileeConvert"; entries: FileEntry[] }
   | { type: "newTag" }
   | { type: "folderIcon"; paths: string[]; icon: FolderIcon }
+  | { type: "confirmDeleteTag"; id: string; name: string }
   | null;
 
 export type FolderIconStyle = "inside" | "shape" | "original";
@@ -201,6 +202,18 @@ export interface DriveStorageReport {
   partial: boolean;
 }
 
+export type CleanerCategoryId =
+  | "trash"
+  | "thumbnails"
+  | "user_cache"
+  | "flatpak_cache"
+  | "user_tmp"
+  | "folder_icons"
+  | "apt_cache"
+  | "pacman_cache"
+  | "dnf_cache"
+  | "system_logs";
+
 export interface CleanerCategory {
   id: string;
   name: string;
@@ -209,6 +222,45 @@ export interface CleanerCategory {
   itemCount: number;
   requiresRoot: boolean;
   defaultSelected: boolean;
+  /** As partes marcáveis ou, na Lixeira, os itens que serão apagados. */
+  parts: CleanerPart[];
+  errors: FsIssue[];
+}
+
+export type IssueKind =
+  | "auth"
+  | "elevation"
+  | "permission"
+  | "missing"
+  | "busy"
+  | "readOnly"
+  | "symlink"
+  | "noSelection"
+  | "unknownCategory"
+  | "needsRoot"
+  | "otherDevice"
+  | "linkedTrash"
+  | "ambiguousName"
+  | "notice"
+  | "other";
+
+/** O que impediu, ou só acompanhou, uma leitura ou exclusão. */
+export interface FsIssue {
+  kind: IssueKind;
+  path: string;
+  detail: string;
+  /** Ficou no lugar de propósito: é aviso, e não falha. */
+  protective: boolean;
+}
+
+export interface CleanerPart {
+  id: string;
+  name: string;
+  path: string;
+  bytes: number;
+  itemCount: number;
+  errors: FsIssue[];
+  locked: boolean;
 }
 
 export interface CleanerResult {
@@ -216,6 +268,13 @@ export interface CleanerResult {
   cleanedIds: string[];
   errors: string[];
 }
+
+/** Erros dos comandos que a interface traduz; ver utils/userError.ts. */
+export type UserErrorCode =
+  | "notInTrash"
+  | "noRestoreInfo"
+  | "badRestoreInfo"
+  | "ambiguousName";
 
 export type WindowControlKind = "minimize" | "maximize" | "close";
 

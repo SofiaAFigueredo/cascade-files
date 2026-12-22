@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   AppCandidate,
   CleanerCategory,
+  FsIssue,
   CleanerResult,
   DriveInfo,
   DriveStorageReport,
@@ -44,8 +45,8 @@ export const api = {
     invoke<FileEntry[]>("move_entries", { sources, destDir }),
   moveToTrash: (paths: string[]) => invoke<void>("move_to_trash", { paths }),
   restoreFromTrash: (paths: string[]) => invoke<string[]>("restore_from_trash", { paths }),
-  deletePermanently: (paths: string[]) => invoke<void>("delete_permanently", { paths }),
-  emptyTrash: () => invoke<void>("empty_trash"),
+  deletePermanently: (paths: string[]) => invoke<FsIssue[]>("delete_permanently", { paths }),
+  emptyTrash: () => invoke<FsIssue[]>("empty_trash"),
   getDiskSpace: (path: string) => invoke<SpaceInfo>("get_disk_space", { path }),
   getSidebarPlaces: () => invoke<SidebarPlace[]>("get_sidebar_places"),
   getSpecialFolders: () => invoke<Record<string, string>>("get_special_folders"),
