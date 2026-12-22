@@ -2082,7 +2082,7 @@ export default function App() {
             })}
         </div>
       )}
-      {toast && <div className="toast">{toast}</div>}
+      <div role="status">{toast && <div className="toast">{toast}</div>}</div>
     </div>
         </FolderIconsContext.Provider>
       </SystemIconsProvider>
