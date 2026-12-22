@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   AppCandidate,
   CleanerCategory,
+  CleanerCategoryId,
   FsIssue,
   CleanerResult,
   DriveInfo,
@@ -94,7 +95,8 @@ export const api = {
   analyzeDriveStorage: (mountPoint: string) =>
     invoke<DriveStorageReport>("analyze_drive_storage", { mountPoint }),
   scanCleaner: () => invoke<CleanerCategory[]>("scan_cleaner"),
-  runCleaner: (categoryIds: string[]) => invoke<CleanerResult>("run_cleaner", { categoryIds }),
+  runCleaner: (categoryIds: CleanerCategoryId[], selectedParts: Record<string, string[]>) =>
+    invoke<CleanerResult>("run_cleaner", { categoryIds, selectedParts }),
 };
 
 export const getAssetUrl = (path: string, version?: string | number | null) => {

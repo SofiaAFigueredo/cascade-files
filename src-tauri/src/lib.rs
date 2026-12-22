@@ -1,3 +1,4 @@
+mod cleaner;
 mod fs_ops;
 mod host;
 mod icons;
@@ -271,8 +272,8 @@ pub fn run() {
             system::choose_folder_icon,
             system::copy_text_to_clipboard,
             system::analyze_drive_storage,
-            system::scan_cleaner,
-            system::run_cleaner,
+            cleaner::scan_cleaner,
+            cleaner::run_cleaner,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

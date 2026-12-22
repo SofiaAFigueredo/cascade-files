@@ -215,9 +215,12 @@ export type CleanerCategoryId =
   | "system_logs";
 
 export interface CleanerCategory {
-  id: string;
-  name: string;
-  description: string;
+  id: CleanerCategoryId;
+  /** Dividida em partes marcáveis, mesmo que nenhuma tenha sido listada. */
+  byParts: boolean;
+  /** Os bytes são o máximo que pode ser liberado. */
+  upperBound: boolean;
+  /** O que sai apagando a categoria inteira; pode passar da soma das partes. */
   bytes: number;
   itemCount: number;
   requiresRoot: boolean;
@@ -265,8 +268,16 @@ export interface CleanerPart {
 
 export interface CleanerResult {
   freedBytes: number;
-  cleanedIds: string[];
-  errors: string[];
+  cleanedIds: CleanerCategoryId[];
+  /** Categorias em que uma parte saiu e outra não. */
+  partialIds: CleanerCategoryId[];
+  errors: FsIssue[];
+  /** O que não é falha: mensagens de comandos e itens protegidos. */
+  notices: FsIssue[];
+  /** O pedido de senha foi fechado e nada foi apagado. */
+  cancelled: boolean;
+  /** Sem a senha, por desistência ou por falha, a limpeza nem começou. */
+  stopped: boolean;
 }
 
 /** Erros dos comandos que a interface traduz; ver utils/userError.ts. */

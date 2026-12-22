@@ -7,6 +7,8 @@ import { I18nProvider, createI18n, resolveLanguage } from "./i18n";
 import { formatBytes } from "./utils/format";
 import { CleanerView } from "./components/CleanerView";
 import { IssuesDialog } from "./components/IssuesDialog";
+import { clearThumbCache } from "./components/FileIcon";
+import { useCleaner } from "./hooks/useCleaner";
 import { useTrash } from "./hooks/useTrash";
 import { visibleSelection } from "./utils/visibleSelection";
 import { GalleryView } from "./components/GalleryView";
@@ -23,8 +25,6 @@ import { TabBar } from "./components/TabBar";
 import { TopBar } from "./components/TopBar";
 import { TraditionalView } from "./components/TraditionalView";
 import type {
-  CleanerCategory,
-  CleanerResult,
   ClipboardState,
   ColumnData,
   ContextMenuState,
@@ -167,10 +167,6 @@ export default function App() {
   const [folderIcons, setFolderIcons] = useState<Record<string, FolderIcon>>({});
   const [storageReports, setStorageReports] = useState<Record<string, DriveStorageReport>>({});
   const [storageLoading, setStorageLoading] = useState<Record<string, boolean>>({});
-  const [cleanerItems, setCleanerItems] = useState<CleanerCategory[] | null>(null);
-  const [cleanerScanning, setCleanerScanning] = useState(false);
-  const [cleanerCleaning, setCleanerCleaning] = useState(false);
-  const [cleanerResult, setCleanerResult] = useState<CleanerResult | null>(null);
   const [pathEditTrigger, setPathEditTrigger] = useState(0);
   const [sort, setSort] = useState<SortState>({ key: "name", asc: true });
   const [iconScale, setIconScale] = useState<number>(readStoredZoom);
@@ -1102,40 +1098,26 @@ export default function App() {
       .catch(() => {});
   }, [analyzeDrive]);
 
-  const scanSystemCleaner = useCallback(async () => {
-    setCleanerScanning(true);
-    try {
-      const res = await api.scanCleaner();
-      setCleanerItems(res);
-    } catch (e) {
-      notify(String(e));
-    } finally {
-      setCleanerScanning(false);
-    }
-  }, [notify]);
-
-  const runSystemCleaner = useCallback(
-    async (ids: string[]) => {
-      if (!ids.length) return;
-      setCleanerCleaning(true);
-      try {
-        const res = await api.runCleaner(ids);
-        setCleanerResult(res);
-        if (res.cleanedIds.includes("folder_icons")) setFolderIcons({});
-        if (res.errors.length) notify(res.errors[0]);
-        else notify(t("cleanerDone"));
-        setStorageReports({});
-        await scanSystemCleaner();
-        api.listDrives().then(setDrives).catch(() => {});
-        void reloadColumns();
-      } catch (e) {
-        notify(String(e));
-      } finally {
-        setCleanerCleaning(false);
-      }
+  const cleaner = useCleaner({
+    active: activePath === "cascade://cleaner",
+    notify,
+    i18n,
+    onCleaned: (result) => {
+      if ([...result.cleanedIds, ...result.partialIds].includes("folder_icons")) setFolderIcons({});
+      clearThumbCache();
+      setCacheBust((n) => n + 1);
+      setStorageReports({});
+      api.listDrives().then(setDrives).catch(() => {});
+      void reloadColumns();
     },
-    [notify, scanSystemCleaner, reloadColumns, t],
-  );
+  });
+
+  /** F5 e o botão de atualizar: na Limpeza, também analisa de novo. */
+  const refreshView = () => {
+    refreshAll();
+    if (activePath === "cascade://cleaner") cleaner.rescan();
+  };
+
   const handleDropToTag = (tagId: string) => {
     const { paths } = dragRef.current;
     dragRef.current = { paths: [], entries: [] };
@@ -1756,21 +1738,13 @@ export default function App() {
         .catch(() => {});
       return;
     }
-    if (activePath === "cascade://cleaner") {
-      if (cleanerItems === null && !cleanerScanning) {
-        void scanSystemCleaner();
-      }
-      return;
-    }
+    if (activePath === "cascade://cleaner") return;
     api.getDiskSpace(activePath).then(setSpace).catch(() => setSpace(null));
   }, [
     activePath,
     storageReports,
     storageLoading,
     analyzeDrive,
-    cleanerItems,
-    cleanerScanning,
-    scanSystemCleaner,
   ]);
 
   useEffect(() => {
@@ -1856,7 +1830,7 @@ export default function App() {
 
       if (ev.key === "F5" || (ctrl && ev.key.toLowerCase() === "r")) {
         ev.preventDefault();
-        refreshAll();
+        refreshView();
         return;
       }
       if (ctrl && ev.key.toLowerCase() === "t") {
@@ -2075,7 +2049,7 @@ export default function App() {
         onBack={goBack}
         onForward={goForward}
         onUp={goUp}
-        onRefresh={refreshAll}
+        onRefresh={refreshView}
         onNavigate={(p) => void onBreadcrumbNavigate(p)}
         onDropOnPath={(dest, copy, dt, forceMove) => void handleDropOnPath(dest, copy, dt, forceMove)}
         onSearch={(v) => updateActiveTab((t) => ({ ...t, search: v }))}
@@ -2172,12 +2146,14 @@ export default function App() {
               />
             ) : activePath === "cascade://cleaner" ? (
               <CleanerView
-                items={cleanerItems}
-                scanning={cleanerScanning}
-                cleaning={cleanerCleaning}
-                lastResult={cleanerResult}
-                onScan={() => void scanSystemCleaner()}
-                onClean={(ids) => void runSystemCleaner(ids)}
+                items={cleaner.items}
+                scanning={cleaner.scanning}
+                cleaning={cleaner.cleaning}
+                outcome={cleaner.outcome}
+                scanError={cleaner.scanError}
+                onScan={cleaner.scan}
+                onRescan={cleaner.rescan}
+                onClean={(summary) => void cleaner.run(summary)}
               />
             ) : viewMode === "columns" &&
               !(searchScope === "computer" && search.trim().length >= 2) ? (

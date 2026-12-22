@@ -216,14 +216,36 @@ pub struct DriveStorageReport {
 #[serde(rename_all = "camelCase")]
 pub struct CleanerCategory {
     pub id: String,
-    pub name: String,
-    pub description: String,
+    /// Dividida em partes marcáveis, mesmo que nenhuma tenha sido listada.
+    pub by_parts: bool,
+    /// Os bytes são o máximo que pode ser liberado.
+    pub upper_bound: bool,
+    /// O que sai apagando a categoria inteira. Pode passar da soma das partes: um
+    /// arquivo com hardlinks em duas delas só libera espaço quando as duas saem.
     pub bytes: u64,
     pub item_count: u64,
     pub requires_root: bool,
     pub default_selected: bool,
+    /// As partes marcáveis ou, na Lixeira, os itens: só o que a pessoa viu aqui
+    /// pode ser apagado.
+    pub parts: Vec<CleanerPart>,
+    /// Falhas de leitura na análise desta categoria.
+    pub errors: Vec<FsIssue>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanerPart {
+    /// Identificador sem perda: dois nomes diferentes nunca têm o mesmo.
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub item_count: u64,
+    pub errors: Vec<FsIssue>,
+    /// Não pode ser apagada: é um link simbólico ou um ponto de montagem.
+    pub locked: bool,
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -278,7 +300,15 @@ pub struct FsIssue {
 pub struct CleanerResult {
     pub freed_bytes: u64,
     pub cleaned_ids: Vec<String>,
-    pub errors: Vec<String>,
+    /// Categorias em que uma parte saiu e outra não.
+    pub partial_ids: Vec<String>,
+    pub errors: Vec<FsIssue>,
+    /// O que não é falha: mensagens de comandos e itens protegidos.
+    pub notices: Vec<FsIssue>,
+    /// O pedido de senha foi fechado e nada foi apagado.
+    pub cancelled: bool,
+    /// Sem a senha, por desistência ou por falha, a limpeza nem começou.
+    pub stopped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
