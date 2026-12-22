@@ -1,3 +1,5 @@
+use crate::host::{host_command, is_flatpak, sanitize_appimage_env};
+use crate::paths::config_file;
 use crate::fs_ops::{entry_from_path, home_dir, sort_entries, RECENT_PATH, TRASH_PATH};
 use crate::models::{
     AppCandidate, CleanerCategory, CleanerResult, DriveInfo, DriveStorageReport, FileEntry, FolderIcon,
@@ -14,53 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
 use std::sync::{Mutex, OnceLock};
-
-pub(crate) fn is_flatpak() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()
-}
-
-const APPIMAGE_SANITIZE_ENV_VARS: &[&str] = &[
-    "LD_LIBRARY_PATH",
-    "LD_PRELOAD",
-    "GIO_EXTRA_MODULES",
-    "GIO_MODULE_DIR",
-    "GDK_PIXBUF_MODULE_FILE",
-    "GDK_PIXBUF_MODULEDIR",
-    "GTK_PATH",
-    "GTK_EXE_PREFIX",
-    "GTK_IM_MODULE_FILE",
-    "GSETTINGS_SCHEMA_DIR",
-    "QT_PLUGIN_PATH",
-    "QML2_IMPORT_PATH",
-    "GST_PLUGIN_PATH",
-    "GST_PLUGIN_SYSTEM_PATH",
-    "GST_PLUGIN_SCANNER",
-];
-
-fn sanitize_appimage_env(cmd: &mut Command) {
-    for var in APPIMAGE_SANITIZE_ENV_VARS {
-        cmd.env_remove(var);
-    }
-    if let Ok(orig) = std::env::var("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
-        if !orig.is_empty() {
-            cmd.env("LD_LIBRARY_PATH", orig);
-        }
-    }
-}
-
-pub(crate) fn host_command(program: &str) -> Command {
-    if is_flatpak() {
-        let mut c = Command::new("flatpak-spawn");
-        c.arg("--host").arg(program);
-        c
-    } else {
-        let mut c = Command::new(program);
-        if std::env::var_os("APPIMAGE").is_some() {
-            sanitize_appimage_env(&mut c);
-        }
-        c
-    }
-}
 
 fn host_has_bin(program: &str) -> bool {
     host_command("sh")
@@ -475,10 +430,7 @@ pub fn open_path_with(path: String, desktop_id: String) -> Result<(), String> {
 }
 
 fn pinned_file() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home_dir().join(".config"));
-    base.join("cascade-files/pinned.json")
+    config_file("pinned.json")
 }
 
 #[tauri::command]
@@ -2564,13 +2516,6 @@ pub async fn check_for_updates(force: bool) -> Result<UpdateInfo, String> {
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-fn config_file(name: &str) -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home_dir().join(".config"));
-    base.join("cascade-files").join(name)
 }
 
 fn default_tags() -> Vec<TagDef> {

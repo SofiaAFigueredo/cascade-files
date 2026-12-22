@@ -807,7 +807,7 @@ pub async fn copy_entries(
 #[tauri::command]
 pub async fn move_to_trash(paths: Vec<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let status = crate::system::host_command("gio")
+        let status = crate::host::host_command("gio")
             .arg("trash")
             .arg("--")
             .args(&paths)
@@ -1136,7 +1136,7 @@ pub(crate) fn prune_cache(dir: &Path, keep: usize) {
 }
 
 fn read_pdf_page_count(path: &Path) -> Option<u32> {
-    let out = crate::system::host_command("pdfinfo").arg(path).output().ok()?;
+    let out = crate::host::host_command("pdfinfo").arg(path).output().ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("Pages:"))
@@ -1158,7 +1158,7 @@ fn render_pdf_page_cached(path: &Path, page: u32, max_dim: u32) -> Result<String
     if out_png.exists() {
         return Ok(out_png.to_string_lossy().to_string());
     }
-    let out = crate::system::host_command("pdftoppm")
+    let out = crate::host::host_command("pdftoppm")
         .args([
             "-png",
             "-singlefile",

@@ -1,12 +1,16 @@
 mod fs_ops;
+mod host;
 mod icons;
 #[cfg(target_os = "linux")]
 mod glass;
 mod media_server;
 mod models;
 mod palette;
+mod paths;
 mod psd_preview;
 mod system;
+#[cfg(test)]
+mod test_dir;
 
 #[cfg(target_os = "linux")]
 use gtk::prelude::GtkWindowExt;
@@ -32,10 +36,7 @@ struct WindowState {
 }
 
 fn window_state_path() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| fs_ops::home_dir().join(".config"));
-    base.join("cascade-files/window-state.json")
+    paths::config_file("window-state.json")
 }
 
 /// Só aceita estados salvos na versão 2 (via gtk_window_get_size, sem sombras CSD).
