@@ -6,6 +6,7 @@ import { api } from "./api/tauri";
 import { I18nProvider, createI18n, resolveLanguage } from "./i18n";
 import { formatBytes } from "./utils/format";
 import { CleanerView } from "./components/CleanerView";
+import { visibleSelection } from "./utils/visibleSelection";
 import { GalleryView } from "./components/GalleryView";
 import { MillerColumns } from "./components/MillerColumns";
 import { ContextMenu, Dialogs, type ContextMenuItem } from "./components/Overlays";
@@ -267,26 +268,10 @@ export default function App() {
   // ---------- derived ----------
   const activeCol = columns[activeIndex];
   const inTrash = activeCol?.path === "cascade://trash";
-  const selectedEntries = useMemo(() => {
-    if (!activeCol) return [];
-    const set = new Set(activeCol.selectedPaths);
-    if (activeCol.selected) set.add(activeCol.selected);
-    return activeCol.entries.filter((e) => set.has(e.path));
-  }, [activeCol]);
-  const selectedEntry = useMemo(
-    () => activeCol?.entries.find((e) => e.path === activeCol.selected) ?? selectedEntries[0] ?? null,
-    [activeCol, selectedEntries],
-  );
-  const selectedTotalBytes = useMemo(
-    () => selectedEntries.reduce((acc, e) => acc + (e.isDir ? 0 : e.size), 0),
-    [selectedEntries],
-  );
   const cutPaths = useMemo(
     () => new Set(clipboard.mode === "cut" ? clipboard.paths : []),
     [clipboard],
   );
-  const activePath =
-    viewMode === "columns" && selectedEntry?.isDir ? selectedEntry.path : (activeCol?.path ?? home);
 
   const visibleOf = useCallback(
     (col: ColumnData, idx: number) => {
@@ -343,6 +328,21 @@ export default function App() {
     if (!activeCol) return [];
     return viewMode === "columns" ? visibleOf(activeCol, activeIndex) : flatEntries;
   }, [activeCol, activeIndex, viewMode, visibleOf, flatEntries]);
+
+  const selectedEntries = useMemo(
+    () => (activeCol ? visibleSelection(activeCol, activeVisibleList) : []),
+    [activeCol, activeVisibleList],
+  );
+  const selectedEntry = useMemo(
+    () => selectedEntries.find((e) => e.path === activeCol?.selected) ?? selectedEntries[0] ?? null,
+    [activeCol, selectedEntries],
+  );
+  const selectedTotalBytes = useMemo(
+    () => selectedEntries.reduce((acc, e) => acc + (e.isDir ? 0 : e.size), 0),
+    [selectedEntries],
+  );
+  const activePath =
+    viewMode === "columns" && selectedEntry?.isDir ? selectedEntry.path : (activeCol?.path ?? home);
 
   // ---------- navigation ----------
   const navigateTo = useCallback(
@@ -1018,10 +1018,12 @@ export default function App() {
 
   // ---------- drag & drop ----------
   const handleDragStart = (ev: React.DragEvent, entry: FileEntry, col: ColumnData) => {
-    const inSel = col.selectedPaths.includes(entry.path);
-    const entries = inSel
-      ? col.entries.filter((e) => col.selectedPaths.includes(e.path))
-      : [entry];
+    // Na coluna ativa, só o que está à vista: a busca não arrasta itens escondidos.
+    const marked =
+      col.path === activeCol?.path
+        ? selectedEntries
+        : col.entries.filter((e) => col.selectedPaths.includes(e.path));
+    const entries = marked.some((e) => e.path === entry.path) ? marked : [entry];
     const paths = entries.map((e) => e.path);
     dragRef.current = { paths, entries };
     const uriList =
@@ -2026,6 +2028,7 @@ export default function App() {
       } else if (ev.key === "F2") {
         if (selectedEntry && !inTrash) setDialog({ type: "rename", entry: selectedEntry });
       } else if (ev.key === "Delete") {
+        if (ev.repeat) return;
         if (inTrash && selectedEntries.length) {
           setDialog({ type: "confirmPermanentDelete", entries: selectedEntries });
         } else {
