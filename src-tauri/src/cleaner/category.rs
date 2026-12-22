@@ -63,9 +63,7 @@ impl Category {
             | Self::UserCache
             | Self::Flatpak
             | Self::UserTmp
-            | Self::FolderIcons => {
-                None
-            }
+            | Self::FolderIcons => None,
         }
     }
 
@@ -86,9 +84,7 @@ impl Category {
             | Self::UserCache
             | Self::Flatpak
             | Self::UserTmp
-            | Self::FolderIcons => {
-                false
-            }
+            | Self::FolderIcons => false,
         }
     }
 
