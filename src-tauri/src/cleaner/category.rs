@@ -1,6 +1,10 @@
 //! As categorias da tela e as regras de cada uma. Nenhum `match` aqui tem `_`:
 //! uma categoria nova obriga a decidir cada regra.
 
+/// Fecha o journal atual para o vacuum alcançá-lo e apaga as pastas de outra
+/// instalação (machine-id antigo) sem logs nos últimos 7 dias.
+const JOURNAL_CLEANUP: &str = r#"journalctl --rotate && journalctl --vacuum-time=7d && if [ -r /etc/machine-id ]; then mid=$(tr -d ' \n\r' </etc/machine-id); for d in /var/log/journal/*/; do [ -d "$d" ] || continue; base=$(basename "$d"); if [ -n "$mid" ] && [ "$base" != "$mid" ] && [ -z "$(find "$d" -type f -mtime -7 2>/dev/null)" ]; then rm -rf "$d"; fi; done; fi"#;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Category {
     Trash,
@@ -57,7 +61,7 @@ impl Category {
                 "if command -v paccache >/dev/null 2>&1; then paccache -rk1; else pacman -Sc --noconfirm; fi",
             ),
             Self::Dnf => Some("dnf clean packages"),
-            Self::Logs => Some("journalctl --vacuum-time=7d"),
+            Self::Logs => Some(JOURNAL_CLEANUP),
             Self::Trash
             | Self::Thumbnails
             | Self::UserCache
