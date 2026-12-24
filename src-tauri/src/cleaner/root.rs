@@ -146,11 +146,15 @@ pub(super) fn run_root_cleanup(
         Err(e) => root_outcome(&jobs, None, b"", &format!("pkexec: {e}")),
     };
     if !outcome.stopped {
-        outcome.freed = jobs
-            .iter()
-            .zip(before)
-            .map(|(job, before)| before.saturating_sub(size(job)))
-            .sum();
+        for (job, before) in jobs.iter().zip(before) {
+            let after = size(job);
+            let freed = before.saturating_sub(after);
+            outcome.freed = outcome.freed.saturating_add(freed);
+            // Sem nada liberado e com conteúdo sobrando, não conta como limpa.
+            if freed == 0 && after > 0 {
+                outcome.cleaned.retain(|id| id != job.category.id());
+            }
+        }
     }
     outcome
 }
