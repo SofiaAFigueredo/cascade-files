@@ -3214,6 +3214,568 @@ pub async fn analyze_drive_storage(mount_point: String) -> Result<DriveStorageRe
     .map_err(|e| e.to_string())?
 }
 
+fn dir_size_and_count(root: &Path) -> (u64, u64) {
+    if !root.exists() {
+        return (0, 0);
+    }
+    let mut total_bytes = 0u64;
+    let mut count = 0u64;
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back(root.to_path_buf());
+    while let Some(dir) = queue.pop_front() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            let p = item.path();
+            let Ok(sym) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if sym.file_type().is_symlink() {
+                count = count.saturating_add(1);
+                continue;
+            }
+            if sym.is_dir() {
+                queue.push_back(p);
+            } else if sym.is_file() {
+                total_bytes = total_bytes.saturating_add(sym.len());
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    (total_bytes, count)
+}
+
+fn clear_dir_contents(dir: &Path, skip_names: &[&str]) -> (u64, Vec<String>) {
+    let mut freed = 0u64;
+    let mut errors = Vec::new();
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, errors);
+    };
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if skip_names.iter().any(|&s| s == name) {
+            continue;
+        }
+        let p = item.path();
+        let Ok(sym) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if sym.file_type().is_symlink() || sym.is_file() {
+            let sz = if sym.is_file() { sym.len() } else { 0 };
+            match fs::remove_file(&p) {
+                Ok(_) => freed = freed.saturating_add(sz),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(e) => errors.push(format!("{}: {}", p.display(), e)),
+            }
+        } else if sym.is_dir() {
+            let (sz, _) = dir_size_and_count(&p);
+            match fs::remove_dir_all(&p) {
+                Ok(_) => freed = freed.saturating_add(sz),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    ) => {}
+                Err(e) => errors.push(format!("{}: {}", p.display(), e)),
+            }
+        }
+    }
+    (freed, errors)
+}
+
+/// Apaga as imagens copiadas e a lista que liga cada pasta à sua imagem.
+fn clear_folder_icons(icons_dir: &Path, index: &Path) -> (u64, Vec<String>) {
+    let (freed, mut errors) = clear_dir_contents(icons_dir, &[]);
+    if let Err(e) = fs::remove_file(index) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            errors.push(format!("{}: {}", index.display(), e));
+        }
+    }
+    (freed, errors)
+}
+
+fn current_uid() -> Option<u32> {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+}
+
+const USER_CACHE_SKIP: &[&str] = &[
+    "thumbnails",
+    "cascade-files",
+    "dconf",
+    "fontconfig",
+    "mesa_shader_cache",
+    "gstreamer-1.0",
+    "tracker3",
+    "gvfs",
+    "ibus",
+];
+
+fn measure_user_cache(cache_dir: &Path) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut count = 0u64;
+    let Ok(rd) = fs::read_dir(cache_dir) else {
+        return (0, 0);
+    };
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if USER_CACHE_SKIP.iter().any(|&s| s == name) {
+            continue;
+        }
+        let p = item.path();
+        let Ok(sym) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if sym.is_dir() {
+            let (b, c) = dir_size_and_count(&p);
+            total = total.saturating_add(b);
+            count = count.saturating_add(c);
+        } else if sym.is_file() {
+            total = total.saturating_add(sym.len());
+            count = count.saturating_add(1);
+        }
+    }
+    (total, count)
+}
+
+fn measure_flatpak_cache(var_app_dir: &Path) -> (u64, u64) {
+    let mut total = 0u64;
+    let mut count = 0u64;
+    let Ok(rd) = fs::read_dir(var_app_dir) else {
+        return (0, 0);
+    };
+    for item in rd.flatten() {
+        let cdir = item.path().join("cache");
+        if cdir.is_dir() {
+            let (b, c) = dir_size_and_count(&cdir);
+            total = total.saturating_add(b);
+            count = count.saturating_add(c);
+        }
+    }
+    (total, count)
+}
+
+fn measure_old_user_tmp(uid: Option<u32>) -> (u64, u64) {
+    let Some(my_uid) = uid else {
+        return (0, 0);
+    };
+    let mut total = 0u64;
+    let mut count = 0u64;
+    let cutoff = std::time::Duration::from_secs(24 * 3600);
+    let now = std::time::SystemTime::now();
+    let Ok(rd) = fs::read_dir("/tmp") else {
+        return (0, 0);
+    };
+    for item in rd.flatten() {
+        let p = item.path();
+        let Ok(sym) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !sym.is_file() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if sym.uid() != my_uid {
+                continue;
+            }
+        }
+        if let Ok(mtime) = sym.modified() {
+            if now.duration_since(mtime).unwrap_or_default() >= cutoff {
+                total = total.saturating_add(sym.len());
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    (total, count)
+}
+
+fn measure_apt_cache() -> (u64, u64) {
+    let dir = Path::new("/var/cache/apt/archives");
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for item in rd.flatten() {
+        let p = item.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("deb") {
+            if let Ok(m) = fs::symlink_metadata(&p) {
+                if m.is_file() {
+                    total = total.saturating_add(m.len());
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+    }
+    (total, count)
+}
+
+fn measure_pacman_cache() -> (u64, u64) {
+    let dir = Path::new("/var/cache/pacman/pkg");
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut total = 0u64;
+    let mut count = 0u64;
+    for item in rd.flatten() {
+        let p = item.path();
+        if let Ok(m) = fs::symlink_metadata(&p) {
+            if m.is_file() {
+                total = total.saturating_add(m.len());
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    (total, count)
+}
+
+fn measure_dnf_cache() -> (u64, u64) {
+    let (b1, c1) = dir_size_and_count(Path::new("/var/cache/dnf"));
+    let (b2, c2) = dir_size_and_count(Path::new("/var/cache/libdnf5"));
+    (b1.saturating_add(b2), c1.saturating_add(c2))
+}
+
+fn scan_cleaner_sync() -> Vec<CleanerCategory> {
+    let home = home_dir();
+    let cache_dir = std::env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".cache"));
+    let data_dir = std::env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".local/share"));
+
+    let (trash_f_b, trash_f_c) = dir_size_and_count(&data_dir.join("Trash/files"));
+    let (trash_i_b, trash_i_c) = dir_size_and_count(&data_dir.join("Trash/info"));
+
+    let (th_b, th_c) = dir_size_and_count(&cache_dir.join("thumbnails"));
+    let (cc_b, cc_c) = dir_size_and_count(&cache_dir.join("cascade-files"));
+
+    let (uc_b, uc_c) = measure_user_cache(&cache_dir);
+    let (fp_b, fp_c) = measure_flatpak_cache(&home.join(".var/app"));
+    let (tmp_b, tmp_c) = measure_old_user_tmp(current_uid());
+
+    let mut categories = vec![
+        CleanerCategory {
+            id: "trash".into(),
+            name: "Lixeira".into(),
+            description: "Arquivos excluídos aguardando remoção definitiva".into(),
+            bytes: trash_f_b.saturating_add(trash_i_b),
+            item_count: trash_f_c.saturating_add(trash_i_c),
+            requires_root: false,
+            default_selected: true,
+        },
+        CleanerCategory {
+            id: "thumbnails".into(),
+            name: "Miniaturas e Previews".into(),
+            description: "Cache de miniaturas do sistema e prévias do Cascade".into(),
+            bytes: th_b.saturating_add(cc_b),
+            item_count: th_c.saturating_add(cc_c),
+            requires_root: false,
+            default_selected: true,
+        },
+        CleanerCategory {
+            id: "user_cache".into(),
+            name: "Cache de Aplicativos".into(),
+            description: "Arquivos temporários em ~/.cache (configurações intactas)".into(),
+            bytes: uc_b,
+            item_count: uc_c,
+            requires_root: false,
+            default_selected: true,
+        },
+        CleanerCategory {
+            id: "flatpak_cache".into(),
+            name: "Cache de Apps Flatpak".into(),
+            description: "Somente subpastas cache/ em ~/.var/app".into(),
+            bytes: fp_b,
+            item_count: fp_c,
+            requires_root: false,
+            default_selected: true,
+        },
+        CleanerCategory {
+            id: "user_tmp".into(),
+            name: "Temporários Antigos".into(),
+            description: "Arquivos do seu usuário em /tmp com mais de 24 horas".into(),
+            bytes: tmp_b,
+            item_count: tmp_c,
+            requires_root: false,
+            default_selected: true,
+        },
+    ];
+
+    // Só aparece para quem usa ícones personalizados.
+    let (icons_b, icons_c) = dir_size_and_count(&folder_icons_dir());
+    if icons_c > 0 {
+        categories.push(CleanerCategory {
+            id: "folder_icons".into(),
+            name: "Ícones de Pastas".into(),
+            description: "Imagens dos ícones personalizados. Ao limpar, as pastas voltam ao ícone padrão".into(),
+            bytes: icons_b,
+            item_count: icons_c,
+            requires_root: false,
+            default_selected: false,
+        });
+    }
+
+    if Path::new("/var/cache/apt/archives").is_dir() {
+        let (apt_b, apt_c) = measure_apt_cache();
+        categories.push(CleanerCategory {
+            id: "apt_cache".into(),
+            name: "Cache de Pacotes APT".into(),
+            description: "Instaladores .deb já aplicados em /var/cache/apt/archives".into(),
+            bytes: apt_b,
+            item_count: apt_c,
+            requires_root: true,
+            default_selected: false,
+        });
+    }
+
+    if Path::new("/var/cache/pacman/pkg").is_dir() {
+        let (pac_b, pac_c) = measure_pacman_cache();
+        categories.push(CleanerCategory {
+            id: "pacman_cache".into(),
+            name: "Cache de Pacotes Pacman".into(),
+            description: "Pacotes baixados em /var/cache/pacman/pkg".into(),
+            bytes: pac_b,
+            item_count: pac_c,
+            requires_root: true,
+            default_selected: false,
+        });
+    }
+
+    if Path::new("/var/cache/dnf").is_dir() || Path::new("/var/cache/libdnf5").is_dir() {
+        let (dnf_b, dnf_c) = measure_dnf_cache();
+        categories.push(CleanerCategory {
+            id: "dnf_cache".into(),
+            name: "Cache de Pacotes DNF".into(),
+            description: "Pacotes RPM baixados em /var/cache/dnf".into(),
+            bytes: dnf_b,
+            item_count: dnf_c,
+            requires_root: true,
+            default_selected: false,
+        });
+    }
+
+    if Path::new("/var/log/journal").is_dir() {
+        let (log_b, log_c) = dir_size_and_count(Path::new("/var/log/journal"));
+        categories.push(CleanerCategory {
+            id: "system_logs".into(),
+            name: "Logs Antigos do Sistema".into(),
+            description: "Reduz logs do systemd journal mantendo os últimos 7 dias".into(),
+            bytes: log_b,
+            item_count: log_c,
+            requires_root: true,
+            default_selected: false,
+        });
+    }
+
+    categories
+}
+
+#[tauri::command]
+pub async fn scan_cleaner() -> Result<Vec<CleanerCategory>, String> {
+    tauri::async_runtime::spawn_blocking(scan_cleaner_sync)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_cleaner(category_ids: Vec<String>) -> Result<CleanerResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = home_dir();
+        let cache_dir = std::env::var("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join(".cache"));
+        let data_dir = std::env::var("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| home.join(".local/share"));
+
+        let mut freed_bytes = 0u64;
+        let mut cleaned_ids = Vec::new();
+        let mut errors = Vec::new();
+        let mut need_apt = false;
+        let mut need_pacman = false;
+        let mut need_dnf = false;
+        let mut need_logs = false;
+
+        for id in &category_ids {
+            match id.as_str() {
+                "trash" => {
+                    let (b1, e1) = clear_dir_contents(&data_dir.join("Trash/files"), &[]);
+                    let (b2, e2) = clear_dir_contents(&data_dir.join("Trash/info"), &[]);
+                    freed_bytes = freed_bytes.saturating_add(b1).saturating_add(b2);
+                    errors.extend(e1);
+                    errors.extend(e2);
+                    cleaned_ids.push(id.clone());
+                }
+                "thumbnails" => {
+                    let (b1, e1) = clear_dir_contents(&cache_dir.join("thumbnails"), &[]);
+                    let (b2, e2) = clear_dir_contents(&cache_dir.join("cascade-files"), &[]);
+                    freed_bytes = freed_bytes.saturating_add(b1).saturating_add(b2);
+                    errors.extend(e1);
+                    errors.extend(e2);
+                    cleaned_ids.push(id.clone());
+                }
+                "user_cache" => {
+                    let (b, errs) = clear_dir_contents(&cache_dir, USER_CACHE_SKIP);
+                    freed_bytes = freed_bytes.saturating_add(b);
+                    errors.extend(errs);
+                    cleaned_ids.push(id.clone());
+                }
+                "flatpak_cache" => {
+                    if let Ok(rd) = fs::read_dir(home.join(".var/app")) {
+                        for item in rd.flatten() {
+                            let cdir = item.path().join("cache");
+                            if cdir.is_dir() {
+                                let (b, errs) = clear_dir_contents(&cdir, &[]);
+                                freed_bytes = freed_bytes.saturating_add(b);
+                                errors.extend(errs);
+                            }
+                        }
+                    }
+                    cleaned_ids.push(id.clone());
+                }
+                "user_tmp" => {
+                    if let Some(my_uid) = current_uid() {
+                        let cutoff = std::time::Duration::from_secs(24 * 3600);
+                        let now = std::time::SystemTime::now();
+                        if let Ok(rd) = fs::read_dir("/tmp") {
+                            for item in rd.flatten() {
+                                let p = item.path();
+                                let Ok(sym) = fs::symlink_metadata(&p) else {
+                                    continue;
+                                };
+                                if !sym.is_file() {
+                                    continue;
+                                }
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::fs::MetadataExt;
+                                    if sym.uid() != my_uid {
+                                        continue;
+                                    }
+                                }
+                                if let Ok(mtime) = sym.modified() {
+                                    if now.duration_since(mtime).unwrap_or_default() >= cutoff {
+                                        let sz = sym.len();
+                                        if fs::remove_file(&p).is_ok() {
+                                            freed_bytes = freed_bytes.saturating_add(sz);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cleaned_ids.push(id.clone());
+                }
+                "folder_icons" => {
+                    let (b, errs) = clear_folder_icons(
+                        &folder_icons_dir(),
+                        &config_file("folder-icons.json"),
+                    );
+                    freed_bytes = freed_bytes.saturating_add(b);
+                    if errs.is_empty() {
+                        cleaned_ids.push(id.clone());
+                    }
+                    errors.extend(errs);
+                }
+                "apt_cache" => need_apt = true,
+                "pacman_cache" => need_pacman = true,
+                "dnf_cache" => need_dnf = true,
+                "system_logs" => need_logs = true,
+                _ => {}
+            }
+        }
+
+        if need_apt || need_pacman || need_dnf || need_logs {
+            let apt_before = if need_apt { measure_apt_cache().0 } else { 0 };
+            let pacman_before = if need_pacman { measure_pacman_cache().0 } else { 0 };
+            let dnf_before = if need_dnf { measure_dnf_cache().0 } else { 0 };
+            let logs_before = if need_logs {
+                dir_size_and_count(Path::new("/var/log/journal")).0
+            } else {
+                0
+            };
+            let mut cmds = Vec::new();
+            if need_apt {
+                cmds.push("apt-get clean");
+            }
+            if need_pacman {
+                cmds.push("if command -v paccache >/dev/null 2>&1; then paccache -rk1; else pacman -Sc --noconfirm; fi");
+            }
+            if need_dnf {
+                cmds.push("dnf clean packages");
+            }
+            if need_logs {
+                cmds.push("journalctl --rotate && journalctl --vacuum-time=7d && if [ -r /etc/machine-id ]; then mid=$(tr -d ' \\n\\r' </etc/machine-id); for d in /var/log/journal/*/; do [ -d \"$d\" ] || continue; base=$(basename \"$d\"); if [ -n \"$mid\" ] && [ \"$base\" != \"$mid\" ] && [ -z \"$(find \"$d\" -type f -mtime -7 2>/dev/null)\" ]; then rm -rf \"$d\"; fi; done; fi");
+            }
+            let joined = cmds.join(" && ");
+            match host_command("pkexec").args(["sh", "-c", &joined]).output() {
+                Ok(out) if out.status.success() => {
+                    if need_apt {
+                        let after = measure_apt_cache().0;
+                        let freed = apt_before.saturating_sub(after);
+                        freed_bytes = freed_bytes.saturating_add(freed);
+                        if freed > 0 || after == 0 {
+                            cleaned_ids.push("apt_cache".into());
+                        }
+                    }
+                    if need_pacman {
+                        let after = measure_pacman_cache().0;
+                        let freed = pacman_before.saturating_sub(after);
+                        freed_bytes = freed_bytes.saturating_add(freed);
+                        if freed > 0 || after == 0 {
+                            cleaned_ids.push("pacman_cache".into());
+                        }
+                    }
+                    if need_dnf {
+                        let after = measure_dnf_cache().0;
+                        let freed = dnf_before.saturating_sub(after);
+                        freed_bytes = freed_bytes.saturating_add(freed);
+                        if freed > 0 || after == 0 {
+                            cleaned_ids.push("dnf_cache".into());
+                        }
+                    }
+                    if need_logs {
+                        let after = dir_size_and_count(Path::new("/var/log/journal")).0;
+                        let freed = logs_before.saturating_sub(after);
+                        freed_bytes = freed_bytes.saturating_add(freed);
+                        if freed > 0 || after == 0 {
+                            cleaned_ids.push("system_logs".into());
+                        }
+                    }
+                }
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    errors.push(if msg.is_empty() {
+                        "Autenticação cancelada ou não autorizada.".into()
+                    } else {
+                        msg
+                    });
+                }
+                Err(e) => errors.push(format!("Falha ao executar pkexec: {e}")),
+            }
+        }
+
+        CleanerResult {
+            freed_bytes,
+            cleaned_ids,
+            errors,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
