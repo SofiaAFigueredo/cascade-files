@@ -764,7 +764,7 @@ fn the_password_is_asked_once_and_before_everything() {
     let result = clean(&at, &wanted, &all_seen(&at), |script| {
         asked.set(asked.get() + 1);
         assert!(at.cache.join("app/a").exists());
-        assert_eq!(script.matches("journalctl").count(), 1);
+        assert_eq!(script.matches("--vacuum-time=7d").count(), 1);
         fs::remove_file(&journal).unwrap();
         answer(0, b"system_logs\x000\x00\x00")
     });
